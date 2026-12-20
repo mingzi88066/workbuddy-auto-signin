@@ -7,7 +7,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>WorkBuddy 签到</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.apelin.workbuddyautosignin</string>
+	<string>com.mingzi88066.workbuddysignin</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

@@ -98,12 +98,12 @@
     ]
   },
   "package": {
-    "id": "local.apelin.workbuddyautosignin",
+    "id": "com.mingzi88066.workbuddysignin",
     "name": "WorkBuddy 签到",
     "version": "1.0.0",
     "description": "WorkBuddy 每日自动签到（多账号，手机号+验证码登录）",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.app.png",
-    "author": "Apelin User",
+    "author": "mingzi88066",
     "section": "Applications",
     "depends": [
       "uikittools"
