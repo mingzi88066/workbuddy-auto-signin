@@ -6,6 +6,36 @@
 
 static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t once; dispatch_once(&once, ^{ log = os_log_create("local.apelin.workbuddyautosignin", "root"); }); return log; }
 
+@interface WBAccountCell : UITableViewCell
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@end
+@implementation WBAccountCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        _titleLabel = [UILabel new];
+        _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        _titleLabel.numberOfLines = 0;
+        _detailLabel = [UILabel new];
+        _detailLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        _detailLabel.textColor = UIColor.secondaryLabelColor;
+        _detailLabel.numberOfLines = 0;
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[ _titleLabel, _detailLabel ]];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 4;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:stack];
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10],
+            [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10],
+            [stack.leadingAnchor constraintEqualToAnchor:self.contentView.layoutMarginsGuide.leadingAnchor],
+            [stack.trailingAnchor constraintEqualToAnchor:self.contentView.layoutMarginsGuide.trailingAnchor],
+        ]];
+    }
+    return self;
+}
+@end
+
 @interface RootViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) UITextField *phoneField;
@@ -139,7 +169,9 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"AccountCell"];
+    [self.tableView registerClass:WBAccountCell.class forCellReuseIdentifier:@"AccountCell"];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 70;
     [content addArrangedSubview:self.tableView];
 
     [content addArrangedSubview:[self sectionTitle:@"运行日志"]];
@@ -331,9 +363,18 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     __block NSInteger totalBalance = 0;
     __block NSString *lastError = nil;
     for (WBAccount *account in self.accounts) {
+        // 用 accountId 作为回写键：接口回调里持有的账号对象可能已不是当前列表里的实例。
+        NSString *accountId = [account.accountId copy];
         [[WBSigninClient shared] fetchCreditBalanceWithAccount:account completion:^(BOOL ok, NSInteger balance, NSString *message) {
-            if (ok) { okCount++; totalBalance += balance; }
-            else if (message.length > 0) { lastError = message; }
+            if (ok) {
+                okCount++;
+                totalBalance += balance;
+                [[WBAccountStore shared] addOrUpdateAccount:account];
+                [weakSelf log:@"%@ (%@)：%@", account.nickname, account.phone, message];
+            } else if (message.length > 0) {
+                lastError = message;
+                [weakSelf log:@"%@ (%@)：%@", account.nickname, account.phone, message];
+            }
             remaining--;
             if (remaining <= 0) {
                 NSString *status = [NSString stringWithFormat:@"积分查询完成：成功 %ld，失败 %ld，总剩余 %ld", (long)okCount, (long)(weakSelf.accounts.count - okCount), (long)totalBalance];
@@ -360,16 +401,13 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"AccountCell" forIndexPath:indexPath];
+    WBAccountCell *cell = [tableView dequeueReusableCellWithIdentifier:@"AccountCell" forIndexPath:indexPath];
     WBAccount *account = self.accounts[indexPath.row];
-    cell.textLabel.text = [NSString stringWithFormat:@"%@  %@", account.nickname, account.phone];
+    cell.titleLabel.text = [NSString stringWithFormat:@"%@  %@", account.nickname, account.phone];
     NSString *detail = account.lastMessage.length > 0 ? account.lastMessage : @"尚未签到";
     NSString *balanceText = account.balanceFetched ? [NSString stringWithFormat:@"%ld", (long)account.balance] : @"未获取";
     NSString *creditText = account.creditFetched ? [NSString stringWithFormat:@"%ld", (long)account.credit] : @"未获取";
-    detail = [NSString stringWithFormat:@"%@  剩余积分 %@", detail, balanceText];
-    detail = [detail stringByAppendingFormat:@"  今日积分 %@", creditText];
-    cell.detailTextLabel.text = detail;
-    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailLabel.text = [NSString stringWithFormat:@"%@\n剩余积分 %@  今日积分 %@", detail, balanceText, creditText];
     cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
 }

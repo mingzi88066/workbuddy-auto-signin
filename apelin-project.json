@@ -53,7 +53,11 @@
       "headerSearchPaths": [
         "Sources"
       ],
-      "resources": [],
+      "resources": [
+        "Resources/AppIcon60x60@2x.png",
+        "Resources/AppIcon60x60@3x.png",
+        "Resources/AppIcon76x76.png"
+      ],
       "infoPlist": "Resources/Info.plist",
       "entitlements": "Packaging/App.entitlements",
       "objcARC": true,
@@ -114,5 +118,7 @@
         "product": "app"
       }
     ]
-  }
+  },
+  "displayName": "WorkBuddy 签到",
+  "autoName": false
 }

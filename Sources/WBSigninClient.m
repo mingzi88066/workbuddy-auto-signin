@@ -356,58 +356,72 @@ static NSString *const kWBDefaultDomain = @"copilot.tencent.com";
         completion(NO, 0, @"缺少登录凭据，请重新登录");
         return;
     }
-    NSDictionary *headers = [self headersForAccount:account];
-    // 个人积分：POST /console/billing/meter/get-user-resource-summary（网页端 plans-usage 同源）。
-    // 响应里 totalCredits / usedCredits 或 available/remaining 等字段给出余额。
-    [self request:@"/console/billing/meter/get-user-resource-summary" method:@"POST" body:@{} token:nil account:account completion:^(NSInteger status, id json) {
-        if (status != 200) {
-            completion(NO, account.balance, [self errorTextFrom:json status:status fallback:@"积分查询失败"]);
-            return;
+    // 网页版 plans-usage 同源接口：POST https://www.workbuddy.cn/billing/meter/get-user-resource-summary
+    // 响应：{code, data:{TotalCredits, Packages:[{RemainCredits, TotalCredits, ...}]}}
+    NSURL *url = [NSURL URLWithString:@"https://www.workbuddy.cn/billing/meter/get-user-resource-summary"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 15;
+    req.HTTPBody = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [req setValue:[@"Bearer " stringByAppendingString:account.accessToken] forHTTPHeaderField:@"Authorization"];
+    [req setValue:@"workbuddy" forHTTPHeaderField:@"X-Client-Platform"];
+    [req setValue:@"zh-CN" forHTTPHeaderField:@"Language"];
+    [req setValue:@"WorkBuddy" forHTTPHeaderField:@"User-Agent"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = nil;
+        if (data.length > 0) {
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         }
-        NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? json : nil;
-        NSDictionary *data = [self dataDictionaryIn:json] ?: root;
-        if (!data) {
-            completion(NO, account.balance, @"积分接口返回无法解析");
-            return;
-        }
-        id codeVal = data[@"code"] ?: root[@"code"];
-        if ([codeVal isKindOfClass:NSNumber.class] && [codeVal integerValue] != 0) {
-            completion(NO, account.balance, [self errorTextFrom:json status:status fallback:@"查询失败"]);
-            return;
-        }
-        BOOL totalFound = NO, usedFound = NO;
-        NSInteger total = 0, used = 0;
-        for (NSDictionary *cand in @[ data, root ?: @{} ]) {
-            if (totalFound && usedFound) break;
-            if (!totalFound) {
-                id t = cand[@"totalCredits"] ?: cand[@"total_credits"] ?: cand[@"totalCredit"] ?: cand[@"total_credit"];
-                total = [self integerFrom:t found:&totalFound];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (status != 200) {
+                completion(NO, account.balance, [NSString stringWithFormat:@"积分查询失败（HTTP %ld%@）", (long)status, status == 401 ? @"，登录态可能已失效，请重新登录" : @""]);
+                return;
             }
-            if (!usedFound) {
-                id u = cand[@"usedCredits"] ?: cand[@"used_credits"] ?: cand[@"usedCredit"] ?: cand[@"used_credit"];
-                used = [self integerFrom:u found:&usedFound];
+            NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? json : nil;
+            NSDictionary *data = [self dataDictionaryIn:json] ?: root;
+            if (!data) {
+                completion(NO, account.balance, @"积分接口返回无法解析");
+                return;
             }
-        }
-        BOOL found = NO;
-        NSInteger balance = 0;
-        if (totalFound && usedFound) {
-            balance = total - used;
-            found = YES;
-        } else {
-            balance = [self findBalanceInJSON:data found:&found];
-            if (!found && root && root != data) {
-                balance = [self findBalanceInJSON:root found:&found];
+            id codeVal = root[@"code"] ?: data[@"code"];
+            if ([codeVal isKindOfClass:NSNumber.class] && [codeVal integerValue] != 0) {
+                completion(NO, account.balance, [self errorTextFrom:json status:status fallback:@"查询失败"]);
+                return;
             }
-        }
-        if (!found) {
-            completion(NO, account.balance, @"响应未包含剩余积分字段");
-            return;
-        }
-        account.balance = balance;
-        account.balanceFetched = YES;
-        [[WBAccountStore shared] addOrUpdateAccount:account];
-        completion(YES, balance, [NSString stringWithFormat:@"剩余积分 %ld", (long)balance]);
-    }];
+            BOOL found = NO;
+            NSInteger balance = 0;
+            // Packages 里累加 RemainCredits（剩余可用积分）
+            NSArray *packages = data[@"Packages"] ?: data[@"packages"];
+            if ([packages isKindOfClass:NSArray.class] && packages.count > 0) {
+                BOOL anyPackage = NO;
+                for (id item in packages) {
+                    if (![item isKindOfClass:NSDictionary.class]) continue;
+                    NSDictionary *pkg = item;
+                    BOOL f = NO;
+                    NSInteger remain = [self integerFrom:(pkg[@"RemainCredits"] ?: pkg[@"remainCredits"] ?: pkg[@"remain_credits"]) found:&f];
+                    if (f) { balance += remain; anyPackage = YES; }
+                }
+                if (anyPackage) found = YES;
+            }
+            if (!found) {
+                balance = [self integerFrom:(data[@"TotalCredits"] ?: data[@"totalCredits"] ?: data[@"total_credits"]) found:&found];
+                if (!found && root && root != data) {
+                    balance = [self integerFrom:(root[@"TotalCredits"] ?: root[@"totalCredits"]) found:&found];
+                }
+            }
+            if (!found) {
+                completion(NO, account.balance, @"响应未包含剩余积分字段");
+                return;
+            }
+            account.balance = balance;
+            account.balanceFetched = YES;
+            [[WBAccountStore shared] addOrUpdateAccount:account];
+            completion(YES, balance, [NSString stringWithFormat:@"剩余积分 %ld", (long)balance]);
+        });
+    }] resume];
 }
 
 - (void)signInAccount:(WBAccount *)account completion:(WBCompletion)completion {
