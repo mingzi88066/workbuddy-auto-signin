@@ -1,5 +1,43 @@
 // SPDX-License-Identifier: MIT
 #import "WBAccountStore.h"
+#import <mach-o/dyld.h>
+#import <dlfcn.h>
+
+static NSString *WBExtractJBRoot(NSString *s) {
+    if (s.length == 0) return nil;
+    NSRange r = [s rangeOfString:@".jbroot-"];
+    if (r.location == NSNotFound) return nil;
+    NSRange tail = [s rangeOfString:@"/" options:0 range:NSMakeRange(r.location, s.length - r.location)];
+    return tail.location == NSNotFound ? s : [s substringToIndex:tail.location];
+}
+
+static NSString *WBJBRootPath(void) {
+    NSMutableArray<NSString *> *sources = [NSMutableArray new];
+    Dl_info info;
+    if (dladdr((void *)WBJBRootPath, &info) && info.dli_fname) {
+        [sources addObject:[NSString stringWithUTF8String:info.dli_fname]];
+    }
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n) [sources addObject:[NSString stringWithUTF8String:n]];
+    }
+    if (NSBundle.mainBundle.executablePath) [sources addObject:NSBundle.mainBundle.executablePath];
+    if (NSBundle.mainBundle.bundlePath) [sources addObject:NSBundle.mainBundle.bundlePath];
+    if (NSHomeDirectory()) [sources addObject:NSHomeDirectory()];
+    const char *env = getenv("JBROOT");
+    if (env) [sources addObject:[NSString stringWithUTF8String:env]];
+    for (NSString *s in sources) {
+        NSString *jb = WBExtractJBRoot(s);
+        if (jb.length) return jb;
+    }
+    NSString *bundleRoot = @"/var/containers/Bundle/Application";
+    NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundleRoot error:nil];
+    for (NSString *it in items) {
+        if ([it hasPrefix:@".jbroot-"]) return [bundleRoot stringByAppendingPathComponent:it];
+    }
+    return nil;
+}
 
 @implementation WBAccount
 
@@ -56,6 +94,7 @@
 @implementation WBAccountStore {
     NSMutableArray<WBAccount *> *_accounts;
     NSString *_path;
+    NSString *_lastDiag;
 }
 
 + (instancetype)shared {
@@ -68,29 +107,74 @@
 - (instancetype)init {
     if ((self = [super init])) {
         _accounts = [NSMutableArray new];
-        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject]
-            ?: NSTemporaryDirectory();
-        _path = [docs stringByAppendingPathComponent:@"wb_accounts.plist"];
-        [self load];
+        NSMutableArray<NSString *> *candidates = [NSMutableArray new];
+        NSString *jb = WBJBRootPath();
+        if (jb.length) [candidates addObject:[jb stringByAppendingPathComponent:@"var/mobile/Documents/wb_accounts.plist"]];
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (docs.length) [candidates addObject:[docs stringByAppendingPathComponent:@"wb_accounts.plist"]];
+        [candidates addObject:@"/var/mobile/Documents/wb_accounts.plist"];
+        [candidates addObject:@"/private/var/mobile/Documents/wb_accounts.plist"];
+        _path = candidates.firstObject ?: [NSTemporaryDirectory() stringByAppendingPathComponent:@"wb_accounts.plist"];
+        [self loadWithCandidates:candidates];
     }
     return self;
 }
 
 - (void)load {
-    NSData *data = [NSData dataWithContentsOfFile:_path];
-    if (data.length == 0) {
-        return;
-    }
+    [self loadWithCandidates:@[_path]];
+}
+
+- (void)loadWithCandidates:(NSArray<NSString *> *)candidates {
+    NSMutableString *diag = [NSMutableString stringWithFormat:@"jbroot=%@ bundle=%@ exe=%@\n",
+                             WBJBRootPath() ?: @"(nil)",
+                             NSBundle.mainBundle.bundlePath ?: @"(nil)",
+                             NSBundle.mainBundle.executablePath ?: @"(nil)"];
+    for (NSString *cand in candidates) {
+        NSData *data = [NSData dataWithContentsOfFile:cand];
+        [diag appendFormat:@"cand=%@ bytes=%lu\n", cand, (unsigned long)data.length];
+        if (data.length == 0) continue;
+        NSMutableArray<WBAccount *> *loaded = [NSMutableArray new];
+        @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    NSArray *items = [NSKeyedUnarchiver unarchiveObjectWithData:data];
+            id items = [NSKeyedUnarchiver unarchiveObjectWithData:data];
 #pragma clang diagnostic pop
-    if ([items isKindOfClass:NSArray.class]) {
-        for (id item in items) {
-            if ([item isKindOfClass:WBAccount.class]) {
-                [_accounts addObject:item];
+            [diag appendFormat:@"  unarchive=%@\n", NSStringFromClass([items class])];
+            if ([items isKindOfClass:NSArray.class]) {
+                for (id item in (NSArray *)items) {
+                    if ([item isKindOfClass:WBAccount.class]) [loaded addObject:item];
+                }
             }
+        } @catch (NSException *e) {
+            [diag appendFormat:@"  exception=%@: %@\n", e.name, e.reason];
         }
+        [diag appendFormat:@"  loaded=%lu\n", (unsigned long)loaded.count];
+        if (loaded.count > 0) {
+            _path = cand;
+            [_accounts removeAllObjects];
+            [_accounts addObjectsFromArray:loaded];
+            break;
+        }
+    }
+    [diag appendFormat:@"FINAL_PATH=%@ COUNT=%lu\n", _path, (unsigned long)_accounts.count];
+    _lastDiag = [diag copy];
+    NSLog(@"[WBACCT] %@", diag);
+    [self writeDiag:diag];
+}
+
+- (NSString *)debugSummary {
+    return _lastDiag ?: @"(no diag)";
+}
+
+- (void)writeDiag:(NSString *)text {
+    NSString *dir = [_path stringByDeletingLastPathComponent];
+    [text writeToFile:[dir stringByAppendingPathComponent:@"wb_load_debug.txt"]
+           atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    [text writeToFile:@"/tmp/wb_load_debug.txt" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    NSString *jb = WBJBRootPath();
+    if (jb.length) {
+        [text writeToFile:[jb stringByAppendingPathComponent:@"var/mobile/Documents/wb_load_debug.txt"]
+               atomically:NO encoding:NSUTF8StringEncoding error:nil];
     }
 }
 

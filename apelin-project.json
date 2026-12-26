@@ -104,8 +104,8 @@
   "package": {
     "id": "com.mingzi88066.workbuddysignin",
     "name": "WorkBuddy 签到",
-    "version": "1.0.1",
-    "description": "WorkBuddy 每日自动签到（多账号，手机号+验证码登录）",
+    "version": "1.1.4",
+    "description": "WorkBuddy 每日一键任务（多账号：签到、旅行、成长任务、领奖与连登兑换）",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.app.png",
     "author": "mingzi88066",
     "section": "Applications",

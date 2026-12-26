@@ -3,6 +3,7 @@
 #import <os/log.h>
 #import "WBAccountStore.h"
 #import "WBSigninClient.h"
+#import "WBGrowthClient.h"
 
 static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t once; dispatch_once(&once, ^{ log = os_log_create("local.apelin.workbuddyautosignin", "root"); }); return log; }
 
@@ -44,6 +45,8 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
 @property (nonatomic, strong) UIButton *loginButton;
 @property (nonatomic, strong) UILabel *loginStatusLabel;
 @property (nonatomic, strong) UISwitch *autoSwitch;
+@property (nonatomic, strong) UISwitch *includeConsumablesSwitch;
+@property (nonatomic, strong) UIButton *runDailyButton;
 @property (nonatomic, strong) UIButton *signAllButton;
 @property (nonatomic, strong) UIButton *refreshCreditButton;
 @property (nonatomic, strong) UITableView *tableView;
@@ -62,6 +65,7 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     self.title = @"WorkBuddy 签到";
     _accounts = [NSMutableArray arrayWithArray:[WBAccountStore shared].accounts];
     os_log(WBRootLog(), "viewDidLoad accounts=%lu", (unsigned long)_accounts.count);
+    [self log:@"[WBACCT] %@", [[WBAccountStore shared] debugSummary]];
     [self buildUI];
     os_log(WBRootLog(), "viewDidLoad buildUI done");
     [self reloadAccounts];
@@ -95,10 +99,11 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [self.scrollView addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
-        [content.topAnchor constraintEqualToAnchor:self.scrollView.topAnchor constant:12],
-        [content.leadingAnchor constraintEqualToAnchor:self.scrollView.leadingAnchor constant:16],
-        [content.trailingAnchor constraintEqualToAnchor:self.scrollView.trailingAnchor constant:-16],
-        [content.bottomAnchor constraintEqualToAnchor:self.scrollView.bottomAnchor constant:-24],
+        [content.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:12],
+        [content.leadingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.leadingAnchor constant:16],
+        [content.trailingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.trailingAnchor constant:-16],
+        [content.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-24],
+        [content.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-32],
     ]];
 
     [content addArrangedSubview:[self sectionTitle:@"登录 WorkBuddy（手机号 + 验证码）"]];
@@ -151,6 +156,35 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     [autoRow addArrangedSubview:self.autoSwitch];
     [autoRow setDistribution:UIStackViewDistributionEqualSpacing];
     [content addArrangedSubview:autoRow];
+
+    [content addArrangedSubview:[self sectionTitle:@"每日一键任务"]];
+
+    UIStackView *consumableRow = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    consumableRow.axis = UILayoutConstraintAxisHorizontal;
+    consumableRow.spacing = 8;
+    UILabel *consumableLabel = [UILabel new];
+    consumableLabel.text = @"含消耗项（补登卡 / 抽奖 / Buddy 盲盒）";
+    consumableLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    consumableLabel.textColor = UIColor.secondaryLabelColor;
+    consumableLabel.numberOfLines = 0;
+    self.includeConsumablesSwitch = [UISwitch new];
+    self.includeConsumablesSwitch.on = [[NSUserDefaults standardUserDefaults] boolForKey:@"WB_INCLUDE_CONSUMABLES"];
+    [self.includeConsumablesSwitch addTarget:self action:@selector(consumablesSwitchChanged) forControlEvents:UIControlEventValueChanged];
+    [consumableRow addArrangedSubview:consumableLabel];
+    [consumableRow addArrangedSubview:self.includeConsumablesSwitch];
+    [consumableRow setDistribution:UIStackViewDistributionEqualSpacing];
+    [content addArrangedSubview:consumableRow];
+
+    self.runDailyButton = [self primaryButtonWithTitle:@"一键完成每日任务（全部账号）" action:@selector(runDailyTapped)];
+    [content addArrangedSubview:self.runDailyButton];
+
+    UILabel *dailyHint = [UILabel new];
+    dailyHint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    dailyHint.textColor = UIColor.secondaryLabelColor;
+    dailyHint.numberOfLines = 0;
+    dailyHint.text = @"涵盖签到、领旅行礼物/派 Buddy、接任务并领奖、等级任务、礼包补偿、活动任务与连登兑换；默认不消耗能量或补登卡。";
+    [content addArrangedSubview:dailyHint];
+    [content setCustomSpacing:20 afterView:dailyHint];
 
     self.signAllButton = [self primaryButtonWithTitle:@"立即签到全部账号" action:@selector(signAllTapped)];
     [content addArrangedSubview:self.signAllButton];
@@ -347,6 +381,59 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
     }];
 }
 
+- (WBGrowthOptions *)currentGrowthOptions {
+    WBGrowthOptions *options = [WBGrowthOptions new];
+    options.includeConsumables = self.includeConsumablesSwitch.isOn;
+    return options;
+}
+
+- (void)consumablesSwitchChanged {
+    [[NSUserDefaults standardUserDefaults] setBool:self.includeConsumablesSwitch.isOn forKey:@"WB_INCLUDE_CONSUMABLES"];
+}
+
+- (void)runDailyTapped {
+    NSUInteger enabled = 0;
+    for (WBAccount *a in self.accounts) { if (a.enabled) enabled++; }
+    if (enabled == 0) {
+        self.statusLabel.text = @"暂无已启用的账号";
+        return;
+    }
+    self.runDailyButton.enabled = NO;
+    self.statusLabel.text = @"正在执行每日一键任务…";
+    [self log:@"开始每日一键任务，账号数=%lu，消耗项=%@", (unsigned long)enabled, self.includeConsumablesSwitch.isOn ? @"开" : @"关"];
+    __weak typeof(self) weakSelf = self;
+    [[WBGrowthClient shared] completeDailyTasksForAllAccountsWithOptions:[self currentGrowthOptions]
+        progress:^(WBAccount *account, NSString *line) {
+            [weakSelf log:@"%@ (%@)：%@", account.nickname, account.phone, line];
+        }
+        completion:^(NSInteger successCount, NSInteger failCount, NSInteger totalCredits) {
+            weakSelf.runDailyButton.enabled = YES;
+            NSString *status = [NSString stringWithFormat:@"每日任务完成：成功 %ld，失败 %ld，共获得 %ld 积分",
+                                (long)successCount, (long)failCount, (long)totalCredits];
+            weakSelf.statusLabel.text = status;
+            [weakSelf log:@"%@", status];
+            [weakSelf reloadAccounts];
+        }];
+}
+
+- (void)runDailyForAccount:(WBAccount *)account {
+    self.runDailyButton.enabled = NO;
+    self.statusLabel.text = [NSString stringWithFormat:@"正在执行「%@」每日任务…", account.nickname];
+    __weak typeof(self) weakSelf = self;
+    [[WBGrowthClient shared] completeDailyTasksForAccount:account
+        options:[self currentGrowthOptions]
+        progress:^(NSString *line) {
+            [weakSelf log:@"%@ (%@)：%@", account.nickname, account.phone, line];
+        }
+        completion:^(BOOL ok, NSString *summary, NSInteger creditsGained) {
+            weakSelf.runDailyButton.enabled = YES;
+            weakSelf.statusLabel.text = [NSString stringWithFormat:@"%@：%@（+%ld 积分）",
+                                         ok ? @"完成" : @"失败", summary, (long)creditsGained];
+            [weakSelf log:@"%@", weakSelf.statusLabel.text];
+            [weakSelf reloadAccounts];
+        }];
+}
+
 #pragma mark - Account list
 
 - (void)refreshCreditTapped {
@@ -427,6 +514,10 @@ static os_log_t WBRootLog(void) { static os_log_t log; static dispatch_once_t on
             [weakSelf log:@"%@", logLine];
             [weakSelf reloadAccounts];
         }];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"一键完成此账号每日任务" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        [self runDailyForAccount:account];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"删除账号" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         (void)action;

@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)addOrUpdateAccount:(WBAccount *)account;
 - (void)removeAccountWithId:(NSString *)accountId;
 - (void)save;
+- (NSString *)debugSummary;
 @end
 
 NS_ASSUME_NONNULL_END
